@@ -1,0 +1,10 @@
+plugins { id "com.android.application" }
+// Nur fuer den Test: verhaelt sich wie die Mullvad-App (gleiche Kennungen), aber gegen eigene Testserver
+android {
+    namespace "net.mullvad.mullvadvpn"
+    compileSdk 36
+    defaultConfig { applicationId "net.mullvad.mullvadvpn"; minSdk 28; targetSdk 30; versionCode 1; versionName "test" }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    packaging { jniLibs { useLegacyPackaging true } }
+}
+dependencies { implementation "com.wireguard.android:tunnel:1.0.20260102" }

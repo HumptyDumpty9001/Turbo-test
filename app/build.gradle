@@ -1,0 +1,11 @@
+plugins { id "com.android.application" }
+android {
+    namespace "app.vpnturbo"
+    compileSdk 36
+    defaultConfig { applicationId "app.vpnturbo"; minSdk 28; targetSdk 30
+        versionCode((project.findProperty("code") ?: "1") as Integer); versionName "2.0." + versionCode }
+    signingConfigs { app { storeFile rootProject.file("app/app.keystore"); storePassword "vpnturbo"; keyAlias "app"; keyPassword "vpnturbo" } }
+    buildTypes { debug { signingConfig signingConfigs.app }; release { signingConfig signingConfigs.app; minifyEnabled false } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false }
+}

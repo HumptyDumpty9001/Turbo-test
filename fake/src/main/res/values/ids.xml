@@ -1,0 +1,2 @@
+<resources><item type="id" name="select_location_button_test_tag"/><item type="id" name="connect_button_test_tag"/><item type="id" name="select_location_screen_test_tag"/><item type="id" name="search_location_input_test_tag"/>
+<string name="search">Suche</string></resources>
