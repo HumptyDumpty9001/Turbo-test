@@ -1,0 +1,99 @@
+name: APK bauen und testen
+on: [push, workflow_dispatch]
+permissions: { contents: write, actions: read }
+jobs:
+  schluessel:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Schluessel pruefen
+        env: { KEY: "${{ secrets.APP_KEY }}" }
+        run: |
+          # Gibt nur das Ergebnis aus, nie den Schluessel
+          SOLL=B6:E9:D9:F6:F2:C1:55:6D:1A:B3:54:C7:E8:34:75:AF:DD:97:27:44:3A:B5:21:E1:21:F8:D8:36:2C:F8:E8:93
+          if [ -z "$KEY" ]; then echo "ERGEBNIS: APP_KEY ist nicht eingetragen"; exit 0; fi
+          if ! echo "$KEY" | base64 -d > "$RUNNER_TEMP/k" 2>/dev/null; then echo "ERGEBNIS: APP_KEY ist unvollstaendig oder falsch kopiert"; exit 0; fi
+          IST=$(keytool -list -keystore "$RUNNER_TEMP/k" -storepass vpnturbo -alias app 2>/dev/null | grep -oE "([0-9A-F]{2}:){31}[0-9A-F]{2}")
+          if [ "$IST" = "$SOLL" ]; then echo "ERGEBNIS: APP_KEY ist richtig"; else echo "ERGEBNIS: APP_KEY passt nicht"; fi
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { teil: [1, 2, 3, 4, 5, 6] } }
+    env: { TEIL: "${{ matrix.teil }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 21 }
+      - uses: gradle/actions/setup-gradle@v5
+        with: { gradle-version: "8.13" }
+      - name: Signaturschluessel
+        env: { KEY: "${{ secrets.APP_KEY }}" }
+        run: |
+          if [ -n "$KEY" ]; then echo "$KEY" | base64 -d > app/app.keystore; echo "fester Schluessel"
+          else keytool -genkeypair -keystore app/app.keystore -storepass vpnturbo -keypass vpnturbo -alias app -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=VPN Turbo"; echo "Einmal-Schluessel"; fi
+      - name: Platz schaffen
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/lib/android/sdk/ndk && df -h / | tail -1
+      - name: Bauen
+        run: |
+          CODE=$((100 + GITHUB_RUN_NUMBER)); echo "CODE=$CODE" >> $GITHUB_ENV
+          gradle --no-daemon -Pcode=999 :app:assembleDebug && mkdir -p out-up && cp app/build/outputs/apk/debug/app-debug.apk out-up/up.apk
+          gradle --no-daemon -Pcode=$CODE :app:assembleDebug :app:assembleRelease :fake:assembleDebug
+      - name: Logik und echte Adressen
+        if: matrix.teil == 1
+        run: |
+          mkdir -p /tmp/j out && curl -sSfo /tmp/j/json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          test/local.sh /tmp/j/json.jar
+          javac -d /tmp/live -cp /tmp/j/json.jar app/src/main/java/app/vpnturbo/{Relay,Ranker,SpeedTest,MullvadApi,Net,DnsTest}.java app/src/release/java/app/vpnturbo/Hosts.java test/LiveTest.java
+          java -cp /tmp/live:/tmp/j/json.jar app.vpnturbo.LiveTest
+      - name: Mullvads eigene Testversion holen
+        if: matrix.teil == 2
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          R=repos/mullvad/mullvadvpn-app
+          for ID in $(gh api "$R/actions/artifacts?name=apks&per_page=100" --jq '[.artifacts[]|select((.expired|not) and .workflow_run.head_branch=="main" and .size_in_bytes>150000000)][:4][].id'); do
+            gh api "$R/actions/artifacts/$ID/zip" > /tmp/a.zip && unzip -l /tmp/a.zip | grep apk
+            F=$(unzip -Z1 /tmp/a.zip | grep -iE "app-oss-prod-debug.apk$" | head -1); [ -n "$F" ] && unzip -p /tmp/a.zip "$F" > /tmp/mullvad.apk && break; done
+          for f in trl_timestamps relay_list.json; do curl --retry 6 --retry-all-errors --retry-delay 5 -sSfo /tmp/$f https://raw.githubusercontent.com/mullvad/mullvadvpn-app/main/android/test/mockapi/src/main/res/raw/$f; done
+          rm -f /tmp/a.zip; ls -la /tmp/mullvad.apk; $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -1)/aapt2 dump badging /tmp/mullvad.apk | grep -E "^package|native"
+      - name: Testserver
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq wireguard-tools imagemagick ethtool
+          sudo test/servers.sh
+          # Die Testanmeldung soll keine echten Mullvad-Server anfunken
+          sudo iptables -A OUTPUT ! -o lo -p udp -m multiport ! --dports 53,67,123 -j DROP
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Emulator
+        id: e1
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 30, target: "${{ matrix.teil == 5 && 'default' || 'android-tv' }}", arch: "${{ matrix.teil == 5 && 'x86_64' || 'x86' }}", profile: tv_1080p, ram-size: 3072M, disk-size: 4096M, emulator-boot-timeout: 400, disable-animations: true, emulator-options: "-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim", script: test/e2e.sh }
+      - name: Emulator, zweiter Versuch
+        if: steps.e1.outcome == 'failure' && hashFiles('gestartet') == ''
+        uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 30, target: "${{ matrix.teil == 5 && 'default' || 'android-tv' }}", arch: "${{ matrix.teil == 5 && 'x86_64' || 'x86' }}", profile: tv_1080p, ram-size: 3072M, disk-size: 4096M, emulator-boot-timeout: 400, disable-animations: true, emulator-options: "-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim", script: test/e2e.sh }
+      - name: Ergebnis
+        run: test -f bestanden
+      - if: matrix.teil == 1
+        uses: actions/upload-artifact@v4
+        with: { name: apk, path: app/build/outputs/apk/release/app-release.apk }
+  freigeben:
+    needs: apk
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v5
+        with: { name: apk }
+      - name: Signatur pruefen
+        id: sig
+        run: |
+          # Nur Versionen mit dem festen Schluessel veroeffentlichen. Alle anderen lehnt der Fire TV als Update ab
+          SOLL=b6e9d9f6f2c1556d1ab354c7e83475afdd9727443ab521e121f8d8362cf8e893
+          IST=$($ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | tail -1)/apksigner verify --print-certs app-release.apk | grep -m1 -oE "SHA-256 digest: [0-9a-f]{64}" | cut -d" " -f3)
+          if [ "$IST" = "$SOLL" ]; then echo "ok=ja" >> $GITHUB_OUTPUT; else echo "::warning::Nicht veroeffentlicht: Das Secret APP_KEY fehlt oder ist falsch."; fi
+      - if: steps.sig.outputs.ok == 'ja'
+        env: { GH_TOKEN: "${{ github.token }}", GH_REPO: "${{ github.repository }}" }
+        run: |
+          CODE=$((100 + GITHUB_RUN_NUMBER)); mv app-release.apk VPN-Turbo.apk
+          echo "{\"code\":$CODE,\"sha256\":\"$(sha256sum VPN-Turbo.apk | cut -d' ' -f1)\",\"apk\":\"https://github.com/$GITHUB_REPOSITORY/releases/download/latest/VPN-Turbo.apk\"}" > version.json
+          gh release delete latest --cleanup-tag -y 2>/dev/null || true
+          gh release create latest VPN-Turbo.apk version.json --target "$GITHUB_SHA" --title "VPN Turbo" --notes "Im Android-TV-Emulator getestet."

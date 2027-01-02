@@ -1,0 +1,9 @@
+build/
+.gradle/
+local.properties
+out/
+out-up/
+*.keystore
+gestartet
+bestanden
+__pycache__/
